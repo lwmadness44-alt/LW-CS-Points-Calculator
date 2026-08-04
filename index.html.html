@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Canyon Storm Point Calculator</title>
+  <style>
+    :root{
+      --bg:#0f172a;--panel:#111827;--card:#1f2937;--text:#f8fafc;--muted:#cbd5e1;
+      --border:#334155;--accent:#38bdf8;--accent2:#22c55e;
+    }
+    *{box-sizing:border-box}
+    body{margin:0;font-family:Arial,Helvetica,sans-serif;background:var(--bg);color:var(--text)}
+    .wrap{max-width:1100px;margin:0 auto;padding:20px}
+    h1{margin:0 0 8px;font-size:28px}
+    .sub{color:var(--muted);margin-bottom:20px}
+    .metrics,.grid{display:grid;gap:12px}
+    .metrics{grid-template-columns:repeat(4,1fr);margin-bottom:16px}
+    .grid{grid-template-columns:repeat(2,1fr)}
+    .card,.metric{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:14px}
+    .metric .label{color:var(--muted);font-size:13px}
+    .metric .value{font-size:24px;font-weight:700;margin-top:4px}
+    .building{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px}
+    .row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+    .tag{background:#0c4a6e;color:#e0f2fe;border-radius:999px;padding:4px 9px;font-size:12px}
+    input[type=range]{width:100%}
+    button{background:var(--accent);color:#082f49;border:0;border-radius:10px;padding:10px 12px;font-weight:700;cursor:pointer}
+    button.secondary{background:#334155;color:var(--text)}
+    .controls{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+    table{width:100%;border-collapse:collapse}
+    th,td{padding:10px;border-bottom:1px solid var(--border);text-align:left}
+    th{color:var(--muted);font-size:13px}
+    .summary{margin-top:16px;padding:14px;border-left:4px solid var(--accent2);background:#052e16;border-radius:8px}
+    @media(max-width:760px){
+      .metrics{grid-template-columns:repeat(2,1fr)}
+      .grid{grid-template-columns:1fr}
+    }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Canyon Storm Point Calculator</h1>
+  <div class="sub">Toggle buildings, change hold times, and compare Rulebringers scoring combinations.</div>
+
+  <div class="metrics">
+    <div class="metric"><div class="label">Active rate</div><div class="value" id="activeRate">0/sec</div></div>
+    <div class="metric"><div class="label">Total points</div><div class="value" id="totalPoints">0</div></div>
+    <div class="metric"><div class="label">Buildings held</div><div class="value" id="heldCount">0</div></div>
+    <div class="metric"><div class="label">Core status</div><div class="value" id="coreStatus">None</div></div>
+  </div>
+
+  <div class="controls">
+    <button data-preset="minimum">Minimum Core</button>
+    <button data-preset="practical">Practical Core</button>
+    <button data-preset="full">Full Core</button>
+    <button data-preset="warehouses">All Warehouses</button>
+    <button class="secondary" id="clearAll">Clear</button>
+  </div>
+
+  <div class="card" style="margin-bottom:16px">
+    <div class="row">
+      <strong>Set all active buildings to</strong>
+      <span id="globalMinutesLabel" class="tag">10 minutes</span>
+    </div>
+    <input id="globalMinutes" type="range" min="1" max="30" value="10">
+    <button id="applyMinutes">Apply to active buildings</button>
+  </div>
+
+  <div class="grid" id="buildingGrid"></div>
+
+  <div class="card" style="margin-top:16px;overflow-x:auto">
+    <table>
+      <thead><tr><th>Building</th><th>Rate</th><th>Minutes</th><th>Points</th></tr></thead>
+      <tbody id="detailRows"></tbody>
+    </table>
+  </div>
+
+  <div class="summary" id="summaryText">Select buildings to calculate your score.</div>
+</div>
+
+<script>
+const buildings = [
+  {id:'virus', name:'Virus Lab', rate:120},
+  {id:'power', name:'Power Tower', rate:50},
+  {id:'def1', name:'Defense System 1', rate:20},
+  {id:'def2', name:'Defense System 2', rate:20},
+  {id:'data1', name:'Data Center 1', rate:20},
+  {id:'data2', name:'Data Center 2', rate:20},
+  {id:'serum1', name:'Serum Factory 1', rate:20},
+  {id:'serum2', name:'Serum Factory 2', rate:20},
+  {id:'wh1', name:'Sample Warehouse 1', rate:15},
+  {id:'wh2', name:'Sample Warehouse 2', rate:15},
+  {id:'wh3', name:'Sample Warehouse 3', rate:15},
+  {id:'wh4', name:'Sample Warehouse 4', rate:15}
+];
+
+const state = Object.fromEntries(buildings.map(b => [b.id, {active:false, minutes:10}]));
+const grid = document.getElementById('buildingGrid');
+const rows = document.getElementById('detailRows');
+const format = n => Math.round(n).toLocaleString('en-US');
+
+buildings.forEach(b => {
+  const el = document.createElement('div');
+  el.className = 'building';
+  el.innerHTML = `
+    <div class="row">
+      <label><input type="checkbox" class="toggle" data-id="${b.id}"> <strong>${b.name}</strong></label>
+      <span class="tag">${b.rate}/sec</span>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <span>Hold time</span><span id="${b.id}-label">10 min</span>
+    </div>
+    <input type="range" min="1" max="30" value="10" class="minutes" data-id="${b.id}">
+    <div style="margin-top:6px">Points: <strong id="${b.id}-points">0</strong></div>
+  `;
+  grid.appendChild(el);
+});
+
+function update(){
+  rows.innerHTML='';
+  let total=0, rate=0, held=0;
+  const names=[];
+  buildings.forEach(b=>{
+    const s=state[b.id];
+    const pts=s.active ? b.rate*s.minutes*60 : 0;
+    document.getElementById(`${b.id}-label`).textContent=`${s.minutes} min`;
+    document.getElementById(`${b.id}-points`).textContent=format(pts);
+    if(s.active){
+      total+=pts; rate+=b.rate; held++; names.push(b.name);
+      const tr=document.createElement('tr');
+      tr.innerHTML=`<td>${b.name}</td><td>${b.rate}/sec</td><td>${s.minutes}</td><td>${format(pts)}</td>`;
+      rows.appendChild(tr);
+    }
+  });
+  document.getElementById('activeRate').textContent=`${rate}/sec`;
+  document.getElementById('totalPoints').textContent=format(total);
+  document.getElementById('heldCount').textContent=held;
+
+  const virus=state.virus.active, power=state.power.active;
+  const defs=Number(state.def1.active)+Number(state.def2.active);
+  let core='None';
+  if(virus&&power&&defs===2) core='Full';
+  else if(virus&&power&&defs===1) core='Practical';
+  else if(virus&&power) core='Minimum';
+  else if(virus) core='Lab only';
+  else if(power) core='Tower only';
+  document.getElementById('coreStatus').textContent=core;
+
+  document.getElementById('summaryText').textContent = held
+    ? `${names.join(', ')} generate ${format(total)} total points at a combined ${rate} points per second.`
+    : 'Select buildings to calculate your score.';
+}
+
+document.querySelectorAll('.toggle').forEach(el=>{
+  el.addEventListener('change',e=>{
+    state[e.target.dataset.id].active=e.target.checked;
+    update();
+  });
+});
+
+document.querySelectorAll('.minutes').forEach(el=>{
+  el.addEventListener('input',e=>{
+    state[e.target.dataset.id].minutes=Number(e.target.value);
+    update();
+  });
+});
+
+const presets={
+  minimum:['virus','power'],
+  practical:['virus','power','def1'],
+  full:['virus','power','def1','def2'],
+  warehouses:['wh1','wh2','wh3','wh4']
+};
+
+document.querySelectorAll('[data-preset]').forEach(btn=>{
+  btn.addEventListener('click',()=>{
+    const selected=presets[btn.dataset.preset];
+    buildings.forEach(b=>{
+      state[b.id].active=selected.includes(b.id);
+      document.querySelector(`.toggle[data-id="${b.id}"]`).checked=state[b.id].active;
+    });
+    update();
+  });
+});
+
+document.getElementById('clearAll').addEventListener('click',()=>{
+  buildings.forEach(b=>{
+    state[b.id].active=false;
+    document.querySelector(`.toggle[data-id="${b.id}"]`).checked=false;
+  });
+  update();
+});
+
+const globalMinutes=document.getElementById('globalMinutes');
+globalMinutes.addEventListener('input',()=>{
+  document.getElementById('globalMinutesLabel').textContent=`${globalMinutes.value} minutes`;
+});
+document.getElementById('applyMinutes').addEventListener('click',()=>{
+  const mins=Number(globalMinutes.value);
+  buildings.forEach(b=>{
+    if(state[b.id].active){
+      state[b.id].minutes=mins;
+      document.querySelector(`.minutes[data-id="${b.id}"]`).value=mins;
+    }
+  });
+  update();
+});
+
+update();
+</script>
+</body>
+</html>
